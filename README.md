@@ -1,17 +1,32 @@
 # 🤖 OpenSquad Agent Workflow
 
-OpenSquad is an interactive, web-based orchestration platform for AI agents. Built with **Streamlit** and powered by **Ollama**, it allows users to define a squad of specialized agents, assign them sequential tasks, and watch them collaborate by passing context from one to another.
+OpenSquad is a powerful, web-based orchestration platform for local AI agents. Built with **Streamlit** and powered by **Ollama**, it enables you to define specialized agent squads, assign sequential tasks, and manage long-term project history with automatic local storage.
 
 ## ✨ Features
 
 *   **Interactive Web UI:** Manage your entire agent squad through a clean Streamlit interface.
-*   **Dynamic Agent Management:** Add, edit, or remove agents on the fly.
+*   **Dynamic & Persistent Agents:** Add, edit, or remove agents. Definitions are automatically saved to `agents_info.json` so they persist across restarts.
 *   **Advanced Agent Configuration:** Define specific **Roles**, **Goals**, and **Backstories** for every agent to fine-tune their behavior.
 *   **Multi-Model Support:** Assign different local LLMs (via Ollama) to different agents in the same workflow.
 *   **Sequential Intelligence:** Each agent implicitly receives the output of the previous agent as context, allowing for complex, multi-step reasoning.
-*   **Dependency Protection:** Built-in checks ensure your environment and Ollama server are correctly configured before starting.
+*   **Automated Ollama Management:** The system checks for the Ollama service on startup and attempts to launch it automatically if it isn't running.
+*   **Project History & Archiving:** Completed workflows are stored in organized folders with dedicated Markdown exports for intermediate outputs and final conclusions.
 
-## 🚀 Getting Started
+## 📂 Project Structure
+
+The application maintains a local storage directory (`open_squad_storage`) to keep your data safe:
+
+```text
+open_squad_storage/
+├── agents_info.json          # Your custom agent squad definitions
+└── projects/                 # History of completed runs
+    └── [Project_Name]_[TS]/  # Individual project folder
+        ├── metadata.json     # Technical execution data
+        ├── output.MD         # Detailed step-by-step agent logs
+        └── conclusion.MD     # The final result of the workflow
+```
+
+## � Getting Started
 
 ### Prerequisites
 
@@ -46,6 +61,13 @@ streamlit run test.py
 2.  **Select Participants:** In the main area, select which agents will participate in the current run and in what order.
 3.  **Assign Tasks:** Provide specific instructions for each selected agent.
 4.  **Execute:** Click "Start Squad Workflow" and monitor the real-time progress of your AI team.
+5.  **Review History:** Use the "Projects History" menu to browse, review, or delete past work.
+
+## 📦 Dependencies
+
+* `streamlit`
+* `requests`
+* `anthropic` (used as a client bridge for Ollama)
 
 ## 📝 License
 
