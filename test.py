@@ -1,4 +1,10 @@
 import sys
+import subprocess
+import time
+import os
+import json
+import re
+import shutil
 
 # 1. Basic check for Streamlit (Critical for the Web View itself)
 try:
@@ -6,6 +12,11 @@ try:
 except ImportError:
     print("Fatal Error: Streamlit is not installed. Please run: pip install streamlit")
     sys.exit(1)
+
+# st.set_page_config MUST be the first Streamlit command called
+st.set_page_config(page_title="OpenSquad AI Agents", page_icon="🤖")
+st.title("🤖 OpenSquad Agent Workflow")
+st.markdown("Create, manage, and orchestrate a collaborative squad of AI agents.")
 
 # 2. Verification of other required dependencies
 missing_deps = []
@@ -20,7 +31,6 @@ except ImportError:
     missing_deps.append("anthropic")
 
 if missing_deps:
-    st.set_page_config(page_title="Setup Required", page_icon="📦")
     st.error("### 📦 Missing Project Dependencies")
     st.write("The following Python libraries are required but missing from your environment:")
     st.code(f"pip install {' '.join(missing_deps)}")
@@ -35,6 +45,60 @@ if missing_deps:
 # Import validated libraries
 import requests
 from anthropic import Anthropic
+
+# --- Persistence Helpers ---
+STORAGE_DIR = "open_squad_storage"
+AGENTS_FILE = os.path.join(STORAGE_DIR, "agents_info.json")
+PROJECTS_DIR = os.path.join(STORAGE_DIR, "projects")
+
+def ensure_dirs():
+    if not os.path.exists(STORAGE_DIR): os.makedirs(STORAGE_DIR)
+    if not os.path.exists(PROJECTS_DIR): os.makedirs(PROJECTS_DIR)
+
+def save_agents_to_disk(agents):
+    ensure_dirs()
+    with open(AGENTS_FILE, "w", encoding="utf-8") as f:
+        json.dump(agents, f, indent=4)
+
+def load_agents_from_disk():
+    if os.path.exists(AGENTS_FILE):
+        try:
+            with open(AGENTS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception: return None
+    return None
+
+def save_project_to_disk(history, final):
+    ensure_dirs()
+    # Create folder name from first 15 chars of the first task
+    raw_desc = history[0]['task'][:15]
+    safe_desc = re.sub(r'[^a-zA-Z0-9]', '_', raw_desc).strip('_')
+    folder_name = f"{safe_desc}_{time.strftime('%Y%m%d_%H%M%S')}"
+    proj_path = os.path.join(PROJECTS_DIR, folder_name)
+    os.makedirs(proj_path, exist_ok=True)
+
+    with open(os.path.join(proj_path, "output.MD"), "w", encoding="utf-8") as f:
+        f.write(f"# Project Workflow: {history[0]['task'][:50]}...\n\n")
+        for step in history:
+            f.write(f"## Agent: {step['agent']} ({step['model']})\n")
+            f.write(f"**Task:** {step['task']}\n\n")
+            f.write(f"{step['output']}\n\n---\n\n")
+
+    with open(os.path.join(proj_path, "conclusion.MD"), "w", encoding="utf-8") as f:
+        f.write(f"# Final Conclusion\n\n{final}")
+
+    with open(os.path.join(proj_path, "metadata.json"), "w", encoding="utf-8") as f:
+        json.dump({"timestamp": time.strftime("%Y-%m-%d %H:%M:%S"), "history": history, "final": final, "folder": folder_name}, f)
+
+def load_projects_from_disk():
+    projects = []
+    if os.path.exists(PROJECTS_DIR):
+        for folder in sorted(os.listdir(PROJECTS_DIR), reverse=True):
+            meta_path = os.path.join(PROJECTS_DIR, folder, "metadata.json")
+            if os.path.exists(meta_path):
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    projects.append(json.load(f))
+    return projects
 
 # Initialize the Anthropic client to point to your local Ollama server.
 client = Anthropic(
@@ -93,6 +157,7 @@ class OpenSquad:
     def execute(self):
         st.info("🚀 OpenSquad initialized. Starting workflow...")
         context = ""
+        run_history = []
         
         for agent, task in self.tasks:
             with st.status(f"Task for {agent.name}", expanded=True) as status:
@@ -100,93 +165,134 @@ class OpenSquad:
                 context = agent.perform_task(task, context)
                 status.update(label=f"✅ {agent.name} finished", state="complete", expanded=False)
             
+            # Capture metadata and output for history
+            run_history.append({
+                "agent": agent.name,
+                "model": agent.model,
+                "task": task,
+                "output": context
+            })
+            
             with st.expander(f"{agent.name} Output"):
                 st.write(context)
             
         st.balloons()
-        return context
+        return context, run_history
 
-if __name__ == "__main__":
-    st.set_page_config(page_title="OpenSquad AI Agents", page_icon="🤖")
-    st.title("🤖 OpenSquad Agent Workflow")
-    st.markdown("Create, manage, and orchestrate a collaborative squad of AI agents.")
-
-    # 3. Connection Verification: Check if local Ollama server is accessible
+def verify_ollama_connection():
+    """Check if local Ollama server is accessible."""
     try:
         requests.get("http://localhost:11434", timeout=2)
+        return True
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
-        st.error("### 🔌 Ollama Connection Error")
-        st.warning("Could not connect to the Ollama server at `http://localhost:11434`. Please ensure the Ollama service is running.")
+        return False
 
-    available_models = get_ollama_models()
+if not verify_ollama_connection():
+    with st.status("🔌 Ollama not detected. Attempting to start the service...", expanded=True) as status:
+        try:
+            # Attempt to launch the Ollama server in the background
+            if sys.platform == "win32":
+                # Use CREATE_NO_WINDOW (0x08000000) to keep the terminal hidden
+                subprocess.Popen(["ollama", "serve"], creationflags=0x08000000)
+            else:
+                subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            
+            # Wait for the service to initialize (usually takes a few seconds)
+            time.sleep(5)
+            
+            if verify_ollama_connection():
+                status.update(label="✅ Ollama service started successfully!", state="complete", expanded=False)
+            else:
+                status.update(label="❌ Failed to start Ollama automatically.", state="error")
+                st.error("### 🔌 Ollama Connection Error")
+                st.warning("Could not connect to the Ollama server. Please ensure the Ollama service is running manually.")
+                st.stop()
+        except Exception as e:
+            st.error(f"### 🚀 Error launching Ollama: {e}")
+            st.stop()
 
-    # Initialize agents in session state if not present
-    if 'agents' not in st.session_state:
-        st.session_state.agents = [
-            {"name": "Research Analyst", "role": "Senior Research Analyst", "goal": "Provide highly accurate, data-driven insights.", "backstory": "You are an expert at sifting through academic papers and news to find hidden trends.", "model": "gemma4:e2b", "verbose": True},
-            {"name": "Writer", "role": "Expert Tech Content Writer", "goal": "Write engaging, well-structured, and clear blog posts.", "backstory": "You excel at simplifying complex technical jargon for a general audience.", "model": "gemma4:e2b", "verbose": True}
-        ]
+available_models = get_ollama_models()
 
-    # 1. Sidebar: Agent Management
-    with st.sidebar:
-        st.header("🕵️ Agent Management")
-        
-        # Create New Agent
-        with st.expander("➕ Create New Agent"):
-            with st.form("new_agent_form", clear_on_submit=True):
-                new_name = st.text_input("Agent Name")
-                new_backstory = st.text_area("Backstory")
-                
-                with st.expander("⚙️ Advanced Options"):
-                    new_role = st.text_input("Role")
-                    new_goal = st.text_area("Goal")
-                    new_verbose = st.checkbox("Verbose", value=True)
-                    new_model = st.selectbox("AI Model", options=available_models)
-                
-                if st.form_submit_button("Add to Squad"):
-                    if new_name:
-                        st.session_state.agents.append({
-                            "name": new_name, 
-                            "role": new_role, 
-                            "goal": new_goal, 
-                            "backstory": new_backstory,
-                            "model": new_model,
-                            "verbose": new_verbose
-                        })
-                        st.rerun()
+# Initialize agents in session state if not present
+if 'agents' not in st.session_state:
+    saved_agents = load_agents_from_disk()
+    st.session_state.agents = saved_agents if saved_agents else [
+        {"name": "Research Analyst", "role": "Senior Research Analyst", "goal": "Provide highly accurate, data-driven insights.", "backstory": "You are an expert at sifting through academic papers and news to find hidden trends.", "model": "gemma4:e2b", "verbose": True},
+        {"name": "Writer", "role": "Expert Tech Content Writer", "goal": "Write engaging, well-structured, and clear blog posts.", "backstory": "You excel at simplifying complex technical jargon for a general audience.", "model": "gemma4:e2b", "verbose": True}
+    ]
 
-        st.divider()
-        
-        # Edit/Delete Agents
-        st.subheader("Edit Squad Members")
-        for i, agent_data in enumerate(st.session_state.agents):
-            with st.expander(f"👤 {agent_data['name']}"):
-                st.session_state.agents[i]['name'] = st.text_input("Name", value=agent_data['name'], key=f"edit_name_{i}")
-                st.session_state.agents[i]['backstory'] = st.text_area("Backstory", value=agent_data.get('backstory', ''), key=f"edit_backstory_{i}")
-                
-                with st.expander("⚙️ Advanced Options"):
-                    st.session_state.agents[i]['role'] = st.text_input("Role", value=agent_data.get('role', ''), key=f"edit_role_{i}")
-                    st.session_state.agents[i]['goal'] = st.text_area("Goal", value=agent_data.get('goal', ''), key=f"edit_goal_{i}")
-                    st.session_state.agents[i]['verbose'] = st.checkbox("Verbose", value=agent_data.get('verbose', True), key=f"edit_verbose_{i}")
-                    
-                    current_model = agent_data.get('model', 'gemma4:e2b')
-                    # Ensure current model is in the options list to prevent errors
-                    model_options = available_models if current_model in available_models else [current_model] + available_models
-                    
-                    st.session_state.agents[i]['model'] = st.selectbox(
-                        "AI Model", 
-                        options=model_options, 
-                        index=model_options.index(current_model),
-                        key=f"edit_model_{i}"
-                    )
+if 'projects' not in st.session_state:
+    st.session_state.projects = load_projects_from_disk()
 
-                if st.button("🗑️ Remove Agent", key=f"remove_{i}"):
-                    st.session_state.agents.pop(i)
+# 1. Sidebar: Agent Management
+with st.sidebar:
+    st.header("📂 Menu")
+    app_mode = st.selectbox("Select Option", ["Squad Workspace", "Projects History"])
+    
+    st.divider()
+    st.header("️ Agent Management")
+    
+    # Create New Agent
+    with st.expander("➕ Create New Agent"):
+        with st.form("new_agent_form", clear_on_submit=True):
+            new_name = st.text_input("Agent Name")
+            new_backstory = st.text_area("Backstory")
+            
+            with st.expander("⚙️ Advanced Options"):
+                new_role = st.text_input("Role")
+                new_goal = st.text_area("Goal")
+                new_verbose = st.checkbox("Verbose", value=True)
+                new_model = st.selectbox("AI Model", options=available_models)
+            
+            if st.form_submit_button("Add to Squad"):
+                if new_name:
+                    st.session_state.agents.append({
+                        "name": new_name, 
+                        "role": new_role, 
+                        "goal": new_goal, 
+                        "backstory": new_backstory,
+                        "model": new_model,
+                        "verbose": new_verbose
+                    })
+                    save_agents_to_disk(st.session_state.agents)
                     st.rerun()
 
-    # 2. Main Area: Selection and Execution
-    st.subheader("🎯 Configure Workflow")
+    st.divider()
     
+    # Edit/Delete Agents
+    st.subheader("Edit Squad Members")
+    for i, agent_data in enumerate(st.session_state.agents):
+        with st.expander(f"👤 {agent_data['name']}"):
+            st.session_state.agents[i]['name'] = st.text_input("Name", value=agent_data['name'], key=f"edit_name_{i}")
+            st.session_state.agents[i]['backstory'] = st.text_area("Backstory", value=agent_data.get('backstory', ''), key=f"edit_backstory_{i}")
+            
+            with st.expander("⚙️ Advanced Options"):
+                st.session_state.agents[i]['role'] = st.text_input("Role", value=agent_data.get('role', ''), key=f"edit_role_{i}")
+                st.session_state.agents[i]['goal'] = st.text_area("Goal", value=agent_data.get('goal', ''), key=f"edit_goal_{i}")
+                st.session_state.agents[i]['verbose'] = st.checkbox("Verbose", value=agent_data.get('verbose', True), key=f"edit_verbose_{i}")
+                
+                current_model = agent_data.get('model', 'gemma4:e2b')
+                model_options = available_models if current_model in available_models else [current_model] + available_models
+                
+                st.session_state.agents[i]['model'] = st.selectbox(
+                    "AI Model", 
+                    options=model_options, 
+                    index=model_options.index(current_model),
+                    key=f"edit_model_{i}"
+                )
+            
+            # Auto-save changes on interaction
+            save_agents_to_disk(st.session_state.agents)
+
+            if st.button("🗑️ Remove Agent", key=f"remove_{i}"):
+                st.session_state.agents.pop(i)
+                save_agents_to_disk(st.session_state.agents)
+                st.rerun()
+
+# 2. Main Area: Selection and Execution
+if app_mode == "Squad Workspace":
+    st.subheader("🎯 Configure Workflow")
+
     all_agent_names = [ag['name'] for ag in st.session_state.agents]
     selected_names = st.multiselect(
         "Select agents to participate in this run (they will execute in this order):",
@@ -194,53 +300,65 @@ if __name__ == "__main__":
         default=all_agent_names
     )
 
-    # Build the task list for selected agents
     pipeline = []
     if selected_names:
         st.info("Assign tasks to your selected agents. Each agent receives the output of the previous one as context.")
-        
         for name in selected_names:
-            # Find the agent data from the list
             agent_data = next(ag for ag in st.session_state.agents if ag['name'] == name)
-            
-            # Display "Div" (container) for the agent task
             with st.container(border=True):
                 st.write(f"### 🤖 {name}")
                 st.caption(f"**Backstory:** {agent_data.get('backstory', 'N/A')}")
-                
                 with st.expander("Agent Settings"):
                     st.write(f"**Role:** {agent_data.get('role', 'N/A')}")
                     st.write(f"**Goal:** {agent_data.get('goal', 'N/A')}")
                     st.caption(f"**AI Model:** `{agent_data['model']}`")
                     st.caption(f"**Verbose:** {agent_data.get('verbose', True)}")
-                
-                task_val = st.text_area(
-                    f"What should {name} do?",
-                    key=f"task_input_{name}",
-                    placeholder="Enter task instructions here..."
-                )
-                pipeline.append((
-                    Agent(
-                        name, 
-                        agent_data.get('role', ''), 
-                        agent_data.get('goal', ''), 
-                        agent_data.get('backstory', ''),
-                        agent_data['model'], 
-                        agent_data.get('verbose', True)
-                    ), 
-                    task_val
-                ))
+                task_val = st.text_area(f"What should {name} do?", key=f"task_input_{name}", placeholder="Enter task instructions here...")
+                pipeline.append((Agent(name, agent_data.get('role', ''), agent_data.get('goal', ''), agent_data.get('backstory', ''), agent_data['model'], agent_data.get('verbose', True)), task_val))
 
-        # Start Button
         if st.button("🚀 Start Squad Workflow", type="primary", use_container_width=True):
             if not any(task.strip() for _, task in pipeline):
                 st.error("Please provide at least one task instruction.")
             else:
                 squad = OpenSquad(pipeline)
-                final_result = squad.execute()
+                final_result, full_history = squad.execute()
                 
+                # Store in Projects
+                project_entry = {
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "history": full_history,
+                    "final": final_result
+                }
+                save_project_to_disk(full_history, final_result)
+                # Refresh list from disk
+                st.session_state.projects = load_projects_from_disk()
+
                 st.divider()
                 st.subheader("📝 FINAL WORKFLOW OUTPUT")
                 st.markdown(final_result)
     else:
         st.warning("Please select at least one agent to begin, or create a new one in the sidebar.")
+
+elif app_mode == "Projects History":
+    st.subheader("📂 Completed Projects")
+    if not st.session_state.projects:
+        st.info("No projects have been completed in this session yet.")
+    else:
+        for idx, project in enumerate(st.session_state.projects):
+            with st.expander(f"Project - {project['timestamp']}", expanded=(idx == 0)):
+                st.markdown("### Agent Workflow Steps")
+                for step in project['history']:
+                    st.markdown(f"**Agent:** {step['agent']} (`{step['model']}`)")
+                    st.caption(f"*Task:* {step['task']}")
+                    st.info(step['output'])
+                
+                st.markdown("### Final Conclusion")
+                st.success(project['final'])
+                
+                if st.button(f"🗑️ Delete Project Entry", key=f"del_proj_{idx}"):
+                    folder_to_del = project.get('folder')
+                    if folder_to_del:
+                        path_to_del = os.path.join(PROJECTS_DIR, folder_to_del)
+                        if os.path.exists(path_to_del): shutil.rmtree(path_to_del)
+                    st.session_state.projects.pop(idx)
+                    st.rerun()
