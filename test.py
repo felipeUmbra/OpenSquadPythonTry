@@ -45,11 +45,83 @@ if missing_deps:
 # Import validated libraries
 import requests
 from anthropic import Anthropic
+import streamlit.components.v1 as components
 
 # --- Persistence Helpers ---
 STORAGE_DIR = "open_squad_storage"
 AGENTS_FILE = os.path.join(STORAGE_DIR, "agents_info.json")
 PROJECTS_DIR = os.path.join(STORAGE_DIR, "projects")
+
+def get_animation_html(active_idx, is_walking, total):
+    """Generates 16-bit style CSS animation for agent workflow."""
+    if total <= 1:
+        positions = [50]
+    else:
+        positions = [10 + (i * 80 / (total - 1)) for i in range(total)]
+    
+    start_left = positions[active_idx]
+    end_left = positions[active_idx + 1] if is_walking and active_idx < total - 1 else start_left
+    
+    # Create desks with stationary agents
+    desks_html = ""
+    for i, p in enumerate(positions):
+        is_active = (i == active_idx and not is_walking)
+        monitor_class = "monitor active" if is_active else "monitor"
+        working_class = "working" if is_active else ""
+        thought_bubble = '<div class="thought">...</div>' if is_active else ""
+        
+        desks_html += f"""
+        <div class="desk" style="left: {p}%;">
+            <div class="{monitor_class}"></div>
+            <div class="stationary-agent {working_class}">
+                {thought_bubble}
+                <div class="head"></div>
+                <div class="body"></div>
+            </div>
+        </div>
+        """
+
+    # Messenger agent carries the folder during walking state
+    messenger_html = ""
+    if is_walking:
+        messenger_html = f"""
+        <div class="agent messenger" style="left: {start_left}%;">
+            <div class="folder"></div>
+            <div class="head"></div>
+            <div class="body"></div>
+        </div>
+        """
+
+    return f"""
+    <div class="office">
+        {desks_html}
+        {messenger_html}
+    </div>
+    <style>
+        .office {{ width: 100%; height: 100px; background: #1a1a1a; border-bottom: 4px solid #000; position: relative; image-rendering: pixelated; overflow: hidden; border-radius: 8px; }}
+        .desk {{ position: absolute; bottom: 5px; width: 40px; height: 20px; background: #5d2e0a; border: 2px solid #000; }}
+        .monitor {{ position: absolute; bottom: 20px; left: 10px; width: 18px; height: 12px; background: #333; border: 2px solid #000; }}
+        .monitor.active {{ background: #00ff00; box-shadow: 0 0 8px #00ff00; }}
+        
+        .stationary-agent {{ position: absolute; bottom: 10px; left: 10px; width: 20px; }}
+        .agent.messenger {{ position: absolute; bottom: 10px; width: 20px; z-index: 10; }}
+        
+        .head {{ width: 10px; height: 10px; background: #ffdbac; margin: 0 auto; border: 2px solid #000; }}
+        .body {{ width: 14px; height: 16px; background: #3498db; margin: -2px auto; border: 2px solid #000; }}
+        
+        .working {{ animation: type 0.2s infinite; }}
+        .thought {{ position: absolute; top: -25px; left: 50%; transform: translateX(-50%); background: white; border: 2px solid #000; border-radius: 50%; padding: 2px 4px; font-size: 8px; font-family: monospace; animation: float 1s infinite alternate; }}
+        
+        @keyframes type {{ 0%, 100% {{ transform: translateY(0); }} 50% {{ transform: translateY(-2px); }} }}
+        @keyframes float {{ from {{ transform: translateX(-50%) translateY(0); }} to {{ transform: translateX(-50%) translateY(-5px); }} }}
+        
+        .messenger {{ animation: move 1.5s steps(15) forwards, bob 0.3s infinite; }}
+        @keyframes move {{ from {{ left: {start_left}%; }} to {{ left: {end_left}%; }} }}
+        @keyframes bob {{ 0%, 100% {{ transform: translateY(0); }} 50% {{ transform: translateY(-4px); }} }}
+        
+        .folder {{ position: absolute; top: 10px; left: 14px; width: 8px; height: 6px; background: #f1c40f; border: 1px solid #000; }}
+    </style>
+    """
 
 def ensure_dirs():
     if not os.path.exists(STORAGE_DIR): os.makedirs(STORAGE_DIR)
@@ -154,12 +226,17 @@ class OpenSquad:
     def __init__(self, tasks):
         self.tasks = tasks
 
-    def execute(self):
+    def execute(self, animation_placeholder=None):
         st.info("🚀 OpenSquad initialized. Starting workflow...")
         context = ""
         run_history = []
+        total = len(self.tasks)
         
-        for agent, task in self.tasks:
+        for i, (agent, task) in enumerate(self.tasks):
+            if animation_placeholder:
+                with animation_placeholder:
+                    components.html(get_animation_html(i, False, total), height=110)
+                
             with st.status(f"Task for {agent.name}", expanded=True) as status:
                 # The result of the current task becomes the 'context' for the next agent
                 context = agent.perform_task(task, context)
@@ -175,6 +252,12 @@ class OpenSquad:
             
             with st.expander(f"{agent.name} Output"):
                 st.write(context)
+            
+            if i < total - 1:
+                if animation_placeholder:
+                    with animation_placeholder:
+                        components.html(get_animation_html(i, True, total), height=110)
+                time.sleep(1.5) # Time for the walk animation
             
         st.balloons()
         return context, run_history
@@ -292,6 +375,8 @@ with st.sidebar:
 # 2. Main Area: Selection and Execution
 if app_mode == "Squad Workspace":
     st.subheader("🎯 Configure Workflow")
+    # Placeholder for the 16-bit animation
+    animation_placeholder = st.empty()
 
     all_agent_names = [ag['name'] for ag in st.session_state.agents]
     selected_names = st.multiselect(
@@ -321,7 +406,7 @@ if app_mode == "Squad Workspace":
                 st.error("Please provide at least one task instruction.")
             else:
                 squad = OpenSquad(pipeline)
-                final_result, full_history = squad.execute()
+                final_result, full_history = squad.execute(animation_placeholder)
                 
                 # Store in Projects
                 project_entry = {
@@ -345,7 +430,10 @@ elif app_mode == "Projects History":
         st.info("No projects have been completed in this session yet.")
     else:
         for idx, project in enumerate(st.session_state.projects):
-            with st.expander(f"Project - {project['timestamp']}", expanded=(idx == 0)):
+            first_task = project['history'][0]['task'] if project.get('history') else "No Task"
+            short_name = (first_task[:30] + '...') if len(first_task) > 30 else first_task
+            
+            with st.expander(f"{short_name} - {project['timestamp']}", expanded=(idx == 0)):
                 st.markdown("### Agent Workflow Steps")
                 for step in project['history']:
                     st.markdown(f"**Agent:** {step['agent']} (`{step['model']}`)")
